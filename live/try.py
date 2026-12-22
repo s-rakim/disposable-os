@@ -10,6 +10,8 @@ import json
 import os
 import shutil
 import socket
+import signal
+import sys
 import subprocess
 import time
 from pathlib import Path
@@ -85,6 +87,8 @@ def main():
         shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.ms.fd", to / "vars.fd")
         pc += ["-global", "driver=cfi.pflash01,property=secure,value=on", "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd", "-drive", f"if=pflash,format=raw,file={to / 'vars.fd'}"]
     machine = subprocess.Popen([str(a) for a in pc])
+    # Stopping this script has to stop the PC as well.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     try:
         screen, began = Screen(talk), time.time()
         picked, shot = args.log, 0
