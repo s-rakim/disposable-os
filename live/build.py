@@ -19,10 +19,10 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
-
-import art
 
 LIVE = Path(__file__).resolve().parent
 ROOT = LIVE.parent
@@ -52,12 +52,42 @@ def run(*args, **options):
     return subprocess.run([str(a) for a in args], check=True, **options)
 
 
+def fetch(url, part):
+    """Carries on from where it stopped if the connection drops, or if an earlier
+    run was cut short. Gives up after ten failures in a row."""
+    failures = 0
+    while True:
+        have = part.stat().st_size if part.exists() else 0
+        try:
+            ask = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+            with urllib.request.urlopen(ask, timeout=60) as r:
+                left = r.headers.get("Content-Length")
+                whole = have * (r.status == 206) + int(left) if left else None
+                with part.open("ab" if r.status == 206 else "wb") as f:
+                    while block := r.read(1 << 20):
+                        f.write(block)
+                        failures = 0
+            if whole is None or part.stat().st_size == whole:
+                return
+            problem = "the connection closed early"
+        except urllib.error.HTTPError as e:
+            if e.code == 416:  # there was nothing left to fetch
+                return
+            problem = e
+        except OSError as e:
+            problem = e
+        failures += 1
+        if failures == 10:
+            sys.exit(f"Couldn't download {url}: {problem}\nRun this again to carry on from here.")
+        print(f"  {problem}; trying again in 15 seconds", flush=True)
+        time.sleep(15)
+
+
 def download(url, to, sha256=None):
     if not to.exists():
         print("  fetching", url.rsplit("/", 1)[1], flush=True)
-        part = to.with_suffix(".part")
-        with urllib.request.urlopen(url) as r, part.open("wb") as f:
-            shutil.copyfileobj(r, f, 1 << 20)
+        part = to.with_name(to.name + ".part")
+        fetch(url, part)
         if sha256 and digest(part) != sha256:
             part.unlink()
             sys.exit(f"{to.name} arrived damaged. Run this again.")
@@ -303,6 +333,9 @@ def main():
     if not args.again and not args.only:
         run("apt-get", "update", "-qq")
         run("apt-get", "install", "-y", "-qq", *TOOLS)
+    # Draws with Pillow, which a fresh system only has from here on.
+    global art
+    import art
     names = {"shared": "sandbox", "orchard": "sandbox.orchard", "ubuntu": "sandbox.ubuntu"}
     image(lambda: args.program or program(), [names.get(args.only, args.only)] if args.only else list(names.values()))
 
