@@ -16,3 +16,7 @@ case $disk in */usb[0-9]*) exit 0 ;; esac
 [ "$(blkid -p -o value -s LABEL "/dev/${disk##*/}" 2>/dev/null)" = ORCHARD ] && exit 0
 
 blockdev --setro "/dev/$name"
+# Once the full system is up there's a second lock, which even an administrator
+# can't lift by accident. See lock-writes.
+[ -e /sys/fs/bpf/sandbox-locked ] && exec /usr/lib/sandbox/lock-writes add "$name"
+exit 0

@@ -4,9 +4,10 @@
     sudo python3 live/build.py            everything, from scratch
     sudo python3 live/build.py --again    skip installing build tools
 
-Canonical's Ubuntu desktop is the base for both. On top of it go two thin layers,
-Orchard's and Ubuntu's, and Canonical's own kernel and signed boot files start
-either one. Sessions live in memory, so nothing is ever saved to the stick.
+Canonical's Ubuntu desktop is the base for both. On top of it goes a layer they
+share, with every update since and the protections, then a thin one each. Canonical's
+own kernel and signed boot files start either one. Sessions live in memory, so
+nothing is ever saved to the stick.
 
 Needs Ubuntu 24.04 or newer (or Debian 13), about 25 GB of disk, and an internet
 connection. The result is dist/orchard-live.iso.
@@ -33,9 +34,14 @@ UBUNTU = "https://releases.ubuntu.com/26.04/ubuntu-26.04.1-desktop-amd64.iso"
 UBUNTU_SHA256 = "601e30fbf5d97759367c632e2c33630665039b7e2158fd068403da3ccf1bda1f"
 WINE = "https://dl.winehq.org"
 ADDONS = {
-    "mono": "wine-mono/10.4.1/wine-mono-10.4.1-x86.tar.xz",
-    "gecko64": "wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.tar.xz",
-    "gecko32": "wine-gecko/2.47.4/wine-gecko-2.47.4-x86.tar.xz",
+    "mono": ("wine-mono/10.4.1/wine-mono-10.4.1-x86.tar.xz", "a16606ef0724202e6a6848ece6e0cbba64d11e2f11aefe744af1d93c6d9f99bb"),
+    "gecko64": ("wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.tar.xz", "fd88fc7e537d058d7a8abf0c1ebc90c574892a466de86706a26d254710a82814"),
+    "gecko32": ("wine-gecko/2.47.4/wine-gecko-2.47.4-x86.tar.xz", "2cfc8d5c948602e21eff8a78613e1826f2d033df9672cace87fed56e8310afb6"),
+}
+# Where packages come from besides Ubuntu, and the key each one signs with.
+SOURCES = {
+    "winehq": (f"{WINE}/wine-builds/winehq.key", "d965d646defe94b3dfba6d5b4406900ac6c81065428bf9d9303ad7a72ee8d1b8", f"{WINE}/wine-builds/ubuntu", "resolute"),
+    "mozilla": ("https://packages.mozilla.org/apt/repo-signing-key.gpg", "3ecc63922b7795eb23fdc449ff9396f9114cb3cf186d6f5b53ad4cc3ebfbb11f", "https://packages.mozilla.org/apt", "mozilla"),
 }
 TOOLS = """squashfs-tools xorriso cpio zstd grub-common python3-pil fontconfig
     build-essential pkg-config curl libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev""".split()
@@ -87,11 +93,12 @@ def ubuntu():
 
 
 class Layer:
-    """A thin layer over Ubuntu's base. Inside `with`, it looks like a whole
-    system; whatever changes there is what ends up in the layer."""
+    """A thin layer over Ubuntu's base, and over another layer if one is given.
+    Inside `with`, it looks like a whole system; whatever changes there is what
+    ends up in the layer."""
 
-    def __init__(self, base, name):
-        self.base, self.lower = base, WORK / "lower"
+    def __init__(self, base, name, over=None):
+        self.base, self.lower, self.over = base, WORK / "lower", over
         at = WORK / f"layer-{name}"
         shutil.rmtree(at, ignore_errors=True)
         self.changes, self.spare, self.root = at / "changes", at / "spare", at / "root"
@@ -106,7 +113,8 @@ class Layer:
     def __enter__(self):
         if not os.path.ismount(self.lower):
             self.mount("-o", "loop,ro", self.base, self.lower)
-        self.mount("-t", "overlay", "overlay", "-o", f"lowerdir={self.lower},upperdir={self.changes},workdir={self.spare}", self.root)
+        lower = f"{WORK}/layer-{self.over}/changes:{self.lower}" if self.over else self.lower
+        self.mount("-t", "overlay", "overlay", "-o", f"lowerdir={lower},upperdir={self.changes},workdir={self.spare}", self.root)
         for kind, at in (("proc", "proc"), ("sysfs", "sys"), ("devtmpfs", "dev"), ("devpts", "dev/pts"), ("tmpfs", "run"), ("tmpfs", "tmp")):
             self.mount("-t", kind, kind, self.root / at)
         # Name lookups go through a file in /run, which is empty in here.
@@ -116,10 +124,15 @@ class Layer:
         policy = self.root / "usr/sbin/policy-rc.d"
         policy.write_text("#!/bin/sh\nexit 101\n")
         policy.chmod(0o755)
+        # Behind a company proxy, downloads in here need its certificate too.
+        if ca := os.environ.get("SSL_CERT_FILE"):
+            shutil.copy(ca, self.root / "etc/build-ca.crt")
+            (self.root / "etc/apt/apt.conf.d/99build-ca").write_text('Acquire::https::CAInfo "/etc/build-ca.crt";\n')
         return self
 
     def __exit__(self, *_):
-        (self.root / "usr/sbin/policy-rc.d").unlink(missing_ok=True)
+        for f in ("usr/sbin/policy-rc.d", "etc/apt/apt.conf.d/99build-ca", "etc/build-ca.crt"):
+            (self.root / f).unlink(missing_ok=True)
         for m in reversed(self.mounts):
             subprocess.run(["umount", "-l", str(m)])
 
@@ -134,14 +147,23 @@ class Layer:
 
     def pack(self, to):
         to.unlink(missing_ok=True)
-        # The policy file came and went, which leaves a mark. So do empty mounts.
-        leftovers = ["usr/sbin/policy-rc.d", "tmp", "run", "proc", "sys", "dev"]
+        # Files that came and went leave a mark, and so do empty mounts. The kernel
+        # starts from the stick's own copy, so nothing in /boot is ever read.
+        leftovers = ["usr/sbin/policy-rc.d", "etc/apt/apt.conf.d/99build-ca", "etc/build-ca.crt", "tmp", "run", "proc", "sys", "dev", "boot"]
         run("mksquashfs", self.changes, to, "-comp", "zstd", "-Xcompression-level", os.environ.get("ORCHARD_LEVEL", "19"),
             "-b", "1M", "-noappend", "-quiet", "-no-progress", "-e", *leftovers)
 
 
+def shared_layer(base, to):
+    layer = Layer(base, "sandbox")
+    with layer:
+        run("cp", "-r", "--no-preserve=ownership", f"{LIVE}/shared/.", layer.root)
+        layer.script("setup-shared.sh")
+    layer.pack(to)
+
+
 def orchard_layer(base, binary, to):
-    layer = Layer(base, "orchard")
+    layer = Layer(base, "orchard", over="sandbox")
     with layer:
         root = layer.root
         run("cp", "-r", "--no-preserve=ownership", f"{LIVE}/root/.", root)
@@ -149,28 +171,22 @@ def orchard_layer(base, binary, to):
         art.splash(root)
         shutil.copy2(binary, root / "usr/bin/orchard")
         shutil.copy(LIVE / "packages.txt", root / "tmp")
-        for kind, path in ADDONS.items():
-            file = download(f"{WINE}/wine/{path}", WORK / Path(path).name)
+        for kind, (path, sha256) in ADDONS.items():
+            file = download(f"{WINE}/wine/{path}", WORK / Path(path).name, sha256)
             place = root / "opt/wine-stable/share/wine" / kind.rstrip("0123456789")
             place.mkdir(parents=True, exist_ok=True)
             with tarfile.open(file) as t:
                 t.extractall(place, filter="tar")
-        shutil.copy(download(f"{WINE}/wine-builds/winehq.key", WORK / "winehq.asc"), root / "etc/apt/keyrings/winehq.asc")
-        (root / "etc/apt/sources.list.d/winehq.sources").write_text(
-            f"Types: deb\nURIs: {WINE}/wine-builds/ubuntu\nSuites: resolute\nComponents: main\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/winehq.asc\n")
-        # Behind a company proxy, downloads in here need its certificate too.
-        borrowed = root / "etc/apt/apt.conf.d/99build-ca"
-        if ca := os.environ.get("SSL_CERT_FILE"):
-            shutil.copy(ca, root / "etc/build-ca.crt")
-            borrowed.write_text('Acquire::https::CAInfo "/etc/build-ca.crt";\n')
+        for name, (key, sha256, where, suite) in SOURCES.items():
+            shutil.copy(download(key, WORK / f"{name}.asc", sha256), root / f"etc/apt/keyrings/{name}.asc")
+            (root / f"etc/apt/sources.list.d/{name}.sources").write_text(
+                f"Types: deb\nURIs: {where}\nSuites: {suite}\nComponents: main\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/{name}.asc\n")
         layer.script("setup-orchard.sh")
-        for f in (borrowed, root / "etc/build-ca.crt"):
-            f.unlink(missing_ok=True)
     layer.pack(to)
 
 
 def ubuntu_layer(base, to):
-    layer = Layer(base, "ubuntu")
+    layer = Layer(base, "ubuntu", over="sandbox")
     with layer:
         layer.script("setup-ubuntu.sh")
     layer.pack(to)
@@ -211,10 +227,11 @@ def boot_extras(initrd, to):
         shutil.rmtree(d, ignore_errors=True)
     order = boot_order(initrd)
     call = "/scripts/casper-{}/{} \"$@\"\n[ -e /conf/param.conf ] && . /conf/param.conf\n"
-    for path, src in (("usr/lib/sandbox/guard-disk", "guard-disk"), ("etc/udev/rules.d/90-sandbox-disks.rules", "90-sandbox-disks.rules"),
-                      ("scripts/casper-premount/00sandbox", "before"), ("scripts/casper-bottom/98sandbox", "after")):
+    for path, src in (("usr/lib/sandbox/guard-disk", "shared/usr/lib/sandbox/guard-disk"),
+                      ("etc/udev/rules.d/90-sandbox-disks.rules", "shared/etc/udev/rules.d/90-sandbox-disks.rules"),
+                      ("scripts/casper-premount/00sandbox", "boot/initrd/before"), ("scripts/casper-bottom/98sandbox", "boot/initrd/after")):
         (sandbox / path).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(LIVE / "boot/initrd" / src, sandbox / path)
+        shutil.copy(LIVE / src, sandbox / path)
     (sandbox / "scripts/casper-premount/ORDER").write_text(call.format("premount", "00sandbox") + order["premount"])
     # Goes in just ahead of the step that wraps up.
     final = "/scripts/casper-bottom/99casperboot"
@@ -242,7 +259,12 @@ def boot_menu(iso):
 def image(binary, parts):
     source, base = ubuntu()
     iso = WORK / "iso"
-    layers = {"orchard": lambda to: orchard_layer(base / "casper/minimal.squashfs", binary(), to), "ubuntu": lambda to: ubuntu_layer(base / "casper/minimal.squashfs", to)}
+    bottom = base / "casper/minimal.squashfs"
+    # Named so that Ubuntu's boot scripts stack them in the right order.
+    layers = {"sandbox": lambda to: shared_layer(bottom, to), "sandbox.orchard": lambda to: orchard_layer(bottom, binary(), to), "sandbox.ubuntu": lambda to: ubuntu_layer(bottom, to)}
+    for old in (iso / "casper").glob("minimal.*.squashfs"):
+        if old.name[len("minimal."):-len(".squashfs")] not in layers:
+            old.unlink()
     if parts:
         (iso / "casper").mkdir(parents=True, exist_ok=True)
         for name in parts:
@@ -272,7 +294,7 @@ def image(binary, parts):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--again", action="store_true", help="skip installing build tools")
-    parser.add_argument("--only", choices=["orchard", "ubuntu", "boot"], help="redo just this part of the last build")
+    parser.add_argument("--only", choices=["shared", "orchard", "ubuntu", "boot"], help="redo just this part of the last build")
     parser.add_argument("--program", type=Path, help="use this build of Orchard instead of compiling one")
     args = parser.parse_args()
     if os.geteuid():
@@ -281,7 +303,8 @@ def main():
     if not args.again and not args.only:
         run("apt-get", "update", "-qq")
         run("apt-get", "install", "-y", "-qq", *TOOLS)
-    image(lambda: args.program or program(), [args.only] if args.only else ["orchard", "ubuntu"])
+    names = {"shared": "sandbox", "orchard": "sandbox.orchard", "ubuntu": "sandbox.ubuntu"}
+    image(lambda: args.program or program(), [names.get(args.only, args.only)] if args.only else list(names.values()))
 
 
 if __name__ == "__main__":

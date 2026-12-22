@@ -29,6 +29,15 @@ terminal-height: "80%"
 	scrollbar = false
 }
 + label {
+	left = 50%-260
+	top = 88%
+	width = 520
+	align = "center"
+	font = "Inter Regular 14"
+	color = "#a8a8b0"
+	text = "If anything asks for a password, it's: sandbox"
+}
++ label {
 	id = "__timeout__"
 	left = 50%-260
 	top = 92%

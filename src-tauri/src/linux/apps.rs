@@ -26,8 +26,6 @@ pub struct App {
     pub class: Option<String>,
     #[serde(skip)]
     icon: String,
-    #[serde(skip)]
-    file: PathBuf,
 }
 
 /// Where apps announce themselves. Earlier folders win over later ones.
@@ -44,7 +42,7 @@ fn collect(root: &Path, dir: &Path, out: &mut BTreeMap<String, Option<App>>) {
         } else if path.extension().is_some_and(|x| x == "desktop") {
             let id = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('/', "-");
             if !out.contains_key(&id) {
-                let app = std::fs::read_to_string(&path).ok().and_then(|t| parse(&t, &id, &path));
+                let app = std::fs::read_to_string(&path).ok().and_then(|t| parse(&t, &id));
                 out.insert(id, app);
             }
         }
@@ -52,7 +50,7 @@ fn collect(root: &Path, dir: &Path, out: &mut BTreeMap<String, Option<App>>) {
 }
 
 /// Reads one launcher. `None` means it isn't for people to see.
-fn parse(text: &str, id: &str, file: &Path) -> Option<App> {
+fn parse(text: &str, id: &str) -> Option<App> {
     let entry = text.split("\n[").find(|s| s.trim_start_matches('[').starts_with("Desktop Entry]"))?;
     let get = |key: &str| entry.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == key)).map(|(_, v)| v.trim().to_string());
     let yes = |key: &str| get(key).is_some_and(|v| v == "true");
@@ -65,7 +63,7 @@ fn parse(text: &str, id: &str, file: &Path) -> Option<App> {
     let exec = get("Exec")?;
     let program = exec.split_whitespace().find(|w| *w != "env" && !w.contains('='))?.trim_matches('"');
     let program = program.rsplit('/').next()?.to_string();
-    Some(App { id: id.into(), name, program, class: get("StartupWMClass"), icon: get("Icon").unwrap_or_default(), file: file.into() })
+    Some(App { id: id.into(), name, program, class: get("StartupWMClass"), icon: get("Icon").unwrap_or_default() })
 }
 
 /// Everything in the app menus, the user's own and Wine's included.
@@ -101,8 +99,20 @@ pub fn launch(id: &str) -> Result<(), String> {
     if let Some(path) = id.strip_prefix("exe:") {
         return spawn("orchard-open", &[path]);
     }
-    let app = find(id).ok_or("That app isn’t installed any more")?;
-    spawn("gio", &["launch", &app.file.to_string_lossy()])
+    // Shortcuts made by Windows installers. They run under the same limits as the
+    // installer did.
+    if id.starts_with("wine-") {
+        return spawn("orchard-open", &["--shortcut", id]);
+    }
+    let id = id.to_string();
+    // Many apps are asked to open over D-Bus, and the request is lost if whoever sent
+    // it quits before the app is up. We stay, so this is done from right here.
+    on_main(move || Some(start(&id))).unwrap_or_else(|| Err("The desktop is busy. Try again".into()))
+}
+
+fn start(id: &str) -> Result<(), String> {
+    let app = gtk::gio::AppInfo::all().into_iter().find(|a| a.id().as_deref() == Some(id));
+    app.ok_or("That app isn’t installed any more")?.launch(&[], gtk::gio::AppLaunchContext::NONE).map_err(|e| e.to_string())
 }
 
 /// Opens a file, folder, web address or part of the system. The interface asks
@@ -118,7 +128,11 @@ pub fn open(what: &str) -> Result<(), String> {
         "ms-settings:display" => spawn("xfce4-display-settings", &[]),
         "ms-settings:mousetouchpad" => spawn("xfce4-mouse-settings", &[]),
         "ms-settings:sound" => spawn("pavucontrol", &[]),
-        _ => spawn("gio", &["open", what]),
+        _ => {
+            let uri = if what.starts_with('/') { gtk::gio::File::for_path(what).uri().to_string() } else { what.to_string() };
+            on_main(move || Some(gtk::gio::AppInfo::launch_default_for_uri(&uri, gtk::gio::AppLaunchContext::NONE).map_err(|e| e.to_string())))
+                .unwrap_or_else(|| Err("The desktop is busy. Try again".into()))
+        }
     }
 }
 
@@ -209,7 +223,7 @@ pub fn window_icon(window: u32) -> Option<Pixels> {
 
 /// First-run dock: whichever of these are actually installed, in this order.
 pub fn starter_dock(apps: &[App]) -> Vec<String> {
-    let wanted = ["firefox_firefox", "org.gnome.Ptyxis", "org.gnome.TextEditor", "org.gnome.Calculator", "net.nokyan.Resources", "snap-store_snap-store", "orchard-open"];
+    let wanted = ["firefox", "org.gnome.Ptyxis", "org.gnome.TextEditor", "org.gnome.Calculator", "net.nokyan.Resources", "snap-store_snap-store", "orchard-open"];
     let have = |name: &&str| apps.iter().any(|a| a.id.strip_suffix(".desktop") == Some(name));
     let mut dock = vec![FINDER.to_string(), "orchard:launchpad".into()];
     dock.extend(wanted.iter().filter(|n| have(n)).map(|n| format!("{n}.desktop")));
@@ -224,18 +238,18 @@ mod tests {
     fn app(id: &str, exec: &str, class: Option<&str>) -> App {
         let class = class.map(|c| format!("StartupWMClass={c}\n")).unwrap_or_default();
         let text = format!("[Desktop Entry]\nType=Application\nName={id}\nExec={exec}\n{class}\n[Desktop Action new]\nName=Other\nExec=other\n");
-        parse(&text, &format!("{id}.desktop"), Path::new("/x")).unwrap()
+        parse(&text, &format!("{id}.desktop")).unwrap()
     }
 
     #[test]
     fn reads_launchers_and_skips_hidden_ones() {
         let a = app("notes", "env FOO=1 \"/opt/notes/bin/notes\" %U", None);
         assert_eq!((a.name.as_str(), a.program.as_str()), ("notes", "notes"));
-        assert!(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nNoDisplay=true\n", "a", Path::new("/x")).is_none());
-        assert!(parse("[Desktop Entry]\nType=Application\nName=Uninstall A\nExec=a\n", "a", Path::new("/x")).is_none());
-        assert!(parse("[Desktop Entry]\nType=Link\nName=A\nExec=a\n", "a", Path::new("/x")).is_none());
-        assert!(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nOnlyShowIn=GNOME;Unity;\n", "a", Path::new("/x")).is_none());
-        assert!(parse("junk", "a", Path::new("/x")).is_none());
+        assert!(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nNoDisplay=true\n", "a").is_none());
+        assert!(parse("[Desktop Entry]\nType=Application\nName=Uninstall A\nExec=a\n", "a").is_none());
+        assert!(parse("[Desktop Entry]\nType=Link\nName=A\nExec=a\n", "a").is_none());
+        assert!(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nOnlyShowIn=GNOME;Unity;\n", "a").is_none());
+        assert!(parse("junk", "a").is_none());
     }
 
     #[test]

@@ -91,7 +91,11 @@ def main():
         while time.time() - began < args.minutes * 60 and machine.poll() is None:
             time.sleep(3 if not picked else args.every)
             shot += 1
-            screen.picture(to / f"{shot:03}.png")
+            try:
+                screen.picture(to / f"{shot:03}.png")
+            except (BrokenPipeError, ConnectionResetError, json.JSONDecodeError):
+                print("The PC switched itself off.")
+                break
             print(f"{time.time() - began:5.0f}s  {shot:03}.png", flush=True)
             # The menu waits eight seconds, so be quick about it.
             if not picked and is_menu(to / f"{shot:03}.png"):

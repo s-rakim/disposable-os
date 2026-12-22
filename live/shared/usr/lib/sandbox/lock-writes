@@ -1,0 +1,109 @@
+#!/usr/bin/python3 -I
+"""Refuses every write to the PC's own drives, whoever asks.
+
+guard-disk marks those drives read-only, but anything with administrator rights
+could mark them writable again. This adds a filter inside the kernel that every
+program goes through, administrators included: it turns away any attempt to open
+a listed drive for writing. Reading still works.
+
+    lock-writes start        put the filter up, then go through the drives
+    lock-writes add NAME     add one drive, like "nvme0n1p3"
+"""
+import ctypes
+import os
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+LIST = b"/sys/fs/bpf/sandbox-locked"
+MAP_CREATE, MAP_UPDATE, PROG_LOAD, OBJ_PIN, OBJ_GET, PROG_ATTACH = 0, 2, 5, 6, 7, 8
+HASH, CGROUP_DEVICE_PROGRAM, CGROUP_DEVICE_HOOK, ALLOW_MULTI = 1, 15, 6, 2
+BLOCK, CHARACTER, READ, WRITE = 1, 2, 2, 4  # as the kernel numbers kinds of device and of access
+
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def bpf(command, attributes):
+    buf = ctypes.create_string_buffer(attributes, max(len(attributes), 128))
+    r = libc.syscall(321, command, buf, len(buf))
+    if r < 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    return r
+
+
+def address(data):
+    """Where a buffer lives. The caller keeps the buffer alive."""
+    return ctypes.addressof(data)
+
+
+def step(op, dst=0, src=0, offset=0, value=0):
+    return struct.pack("<BBhi", op, src << 4 | dst, offset, value)
+
+
+def program(drives):
+    """If what's being opened is on the list, and in a way it isn't allowed to be: no."""
+    code = [
+        step(0x61, 6, 1, 0),  # r6 = the kind of device, and how it's being opened
+        step(0xBF, 3, 6),  # kind, major and minor number together make the key
+        step(0x57, 3, value=0xFFFF),
+        step(0x63, 10, 3, -12),
+        step(0x61, 3, 1, 4),
+        step(0x63, 10, 3, -8),
+        step(0x61, 3, 1, 8),
+        step(0x63, 10, 3, -4),
+        step(0xBF, 2, 10),
+        step(0x07, 2, value=-12),
+        step(0x18, 1, 1, 0, drives) + step(0),  # look it up in the list
+        step(0x85, value=1),
+        step(0x15, 0, 0, 4, 0),  # not there: allow
+        step(0x61, 1, 0, 0),  # r1 = what's forbidden
+        step(0x77, 6, value=16),
+        step(0x5F, 6, 1),
+        step(0x55, 6, 0, 2, 0),  # and that's what's being asked: refuse
+        step(0xB7, 0, value=1),
+        step(0x95),
+        step(0xB7, 0, value=0),
+        step(0x95),
+    ]
+    code = b"".join(code)
+    steps, license_, log = ctypes.create_string_buffer(code, len(code)), ctypes.create_string_buffer(b"GPL"), ctypes.create_string_buffer(65536)
+    try:
+        return bpf(PROG_LOAD, struct.pack("<IIQQIIQII", CGROUP_DEVICE_PROGRAM, len(code) // 8, address(steps), address(license_), 1, len(log), address(log), 0, 0))
+    except OSError:
+        sys.stderr.write(log.value.decode(errors="replace"))
+        raise
+
+
+def start():
+    drives = bpf(MAP_CREATE, struct.pack("<IIIII", HASH, 12, 4, 1024, 0))
+    path = ctypes.create_string_buffer(LIST)
+    if not os.path.exists(LIST):
+        bpf(OBJ_PIN, struct.pack("<QI", address(path), drives))
+        everyone = os.open("/sys/fs/cgroup", os.O_RDONLY)
+        bpf(PROG_ATTACH, struct.pack("<IIII", everyone, program(drives), CGROUP_DEVICE_HOOK, ALLOW_MULTI))
+    for name in os.listdir("/sys/class/block"):
+        subprocess.run(["/usr/lib/sandbox/guard-disk", name])
+
+
+def add(name):
+    """Locks a drive or partition, and the side doors to the drive itself: commands
+    sent through those skip the usual checks, so they can't be opened at all."""
+    path = ctypes.create_string_buffer(LIST)
+    drives = bpf(OBJ_GET, struct.pack("<QI", address(path), 0))
+    here = Path("/sys/class/block", name)
+    doors = [d for way in ("device/dev", "device/ng*/dev", "device/scsi_generic/*/dev", "device/bsg/*/dev") for d in here.glob(way)]
+    for file, kind, forbidden in [(here / "dev", BLOCK, WRITE), *((d, CHARACTER, READ | WRITE) for d in doors)]:
+        major, minor = map(int, file.read_text().split(":"))
+        key, value = ctypes.create_string_buffer(struct.pack("<III", kind, major, minor), 12), ctypes.create_string_buffer(struct.pack("<I", forbidden), 4)
+        bpf(MAP_UPDATE, struct.pack("<IIQQQ", drives, 0, address(key), address(value), 0))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["start"]:
+        start()
+    elif len(sys.argv) == 3 and sys.argv[1] == "add":
+        add(sys.argv[2])
+    else:
+        sys.exit(__doc__)

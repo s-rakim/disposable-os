@@ -6,6 +6,10 @@
 .stage.away {
   transform: translateY(calc(var(--bar, 66px) + 14px));
 }
+/* Or its shadow would peek over the edge of the screen. */
+.stage.away .bar {
+  box-shadow: none;
+}
 .bar {
   position: absolute;
   bottom: 7px;

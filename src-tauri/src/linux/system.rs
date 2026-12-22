@@ -3,11 +3,13 @@
 use super::{home, run, spawn, system_bus, Fault};
 use crate::emit;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::Mutex;
 use std::time::Duration;
 use zbus::blocking::Proxy;
+use zbus::zvariant::{OwnedObjectPath, Value};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Status {
@@ -186,23 +188,75 @@ fn parse_wifi(said: &str) -> Vec<Wifi> {
 pub fn wifi_join(name: &str, password: Option<&str>) -> Result<(), String> {
     let known = run("nmcli", &["-t", "-f", "NAME", "connection", "show"]).is_ok_and(|t| t.lines().any(|l| fields(l)[0] == name));
     let done = match password {
-        Some(p) => run("nmcli", &["--wait", "25", "device", "wifi", "connect", name, "password", p]),
+        Some(p) => return wifi_new(name, p),
         None if known => run("nmcli", &["--wait", "25", "connection", "up", "id", name]),
         None => run("nmcli", &["--wait", "25", "device", "wifi", "connect", name]),
     };
     poll();
     done.map(drop).map_err(|e| {
-        // A failed attempt leaves its wrong password behind.
-        if password.is_some() {
-            let _ = run("nmcli", &["connection", "delete", "id", name]);
-        }
         let e = e.to_lowercase();
         if e.contains("secrets") || e.contains("password") || e.contains("802-11-wireless-security") {
-            "That password didn’t work".into()
+            WRONG.into()
         } else {
             format!("Couldn’t join {name}")
         }
     })
+}
+
+const WRONG: &str = "That password didn’t work";
+
+/// Joins with a password. It's handed straight to NetworkManager: on a command line,
+/// every other program could read it.
+fn wifi_new(name: &str, password: &str) -> Result<(), String> {
+    let joined = ask_to_join(name, password);
+    poll();
+    match joined {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(WRONG.into()),
+        Err(_) => Err(format!("Couldn’t join {name}")),
+    }
+}
+
+/// `false` means the network turned us away.
+fn ask_to_join(name: &str, password: &str) -> Result<bool, Fault> {
+    const NM: &str = "org.freedesktop.NetworkManager";
+    let bus = system_bus()?;
+    let at = |path: OwnedObjectPath, part: &str| Proxy::new(bus, NM, path, format!("{NM}{part}"));
+    let manager = Proxy::new(bus, NM, "/org/freedesktop/NetworkManager", NM)?;
+    let mut best: Option<(u8, OwnedObjectPath, OwnedObjectPath)> = None;
+    for device in manager.call::<_, _, Vec<OwnedObjectPath>>("GetDevices", &())? {
+        if at(device.clone(), ".Device")?.get_property::<u32>("DeviceType")? != 2 {
+            continue;
+        }
+        for point in at(device.clone(), ".Device.Wireless")?.call::<_, _, Vec<OwnedObjectPath>>("GetAllAccessPoints", &())? {
+            let p = at(point.clone(), ".AccessPoint")?;
+            // One can go out of range while we look.
+            let (Ok(ssid), Ok(strength)) = (p.get_property::<Vec<u8>>("Ssid"), p.get_property::<u8>("Strength")) else { continue };
+            if String::from_utf8_lossy(&ssid) == name && best.as_ref().is_none_or(|b| b.0 < strength) {
+                best = Some((strength, device.clone(), point));
+            }
+        }
+    }
+    let (_, device, point) = best.ok_or_else(|| std::io::Error::other("out of range"))?;
+    // NetworkManager works out the rest from the access point.
+    let wanted = HashMap::from([("802-11-wireless-security", HashMap::from([("psk", Value::from(password))]))]);
+    let (saved, active): (OwnedObjectPath, OwnedObjectPath) = match manager.call("AddAndActivateConnection", &(wanted, device, point)) {
+        // Too short to be a password, for one.
+        Err(zbus::Error::MethodError(kind, ..)) if kind.contains("Invalid") => return Ok(false),
+        said => said?,
+    };
+    let attempt = at(active, ".Connection.Active")?;
+    for _ in 0..120 {
+        // The attempt disappears once it has failed.
+        match attempt.get_property::<u32>("State") {
+            Ok(2) => return Ok(true),
+            Ok(0 | 1) => std::thread::sleep(Duration::from_millis(250)),
+            _ => break,
+        }
+    }
+    // Don't leave a wrong password behind.
+    let _ = at(saved, ".Settings.Connection")?.call_method("Delete", &());
+    Ok(false)
 }
 
 /// Stops the screen going dark by itself.

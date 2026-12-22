@@ -6,7 +6,8 @@ A USB stick that turns any PC into a clean test machine. Start from it, pick **O
 
 - **Two systems, one stick.** Orchard is a Mac-style desktop. Ubuntu is Canonical's own. Both stand on the same Ubuntu 26.04 base, so the second one takes up next to no room.
 - **It cleans up after itself.** Each session runs in memory and disappears at shutdown. Nothing is written to the stick, so it never fills up.
-- **Your PC is safe.** Its own drives are locked while either system runs. You can open files on them, but nothing can change them.
+- **Your PC is safe.** Its own drives are locked while either system runs. You can open files on them, but not change them, and that goes for administrators too.
+- **It starts up to date.** Building the ISO pulls in every Ubuntu update released so far, and a firewall is always on.
 
 ## Put it on a USB stick
 
@@ -47,7 +48,7 @@ Use [balenaEtcher](https://etcher.balena.io): choose the ISO, choose the stick, 
 
    Or from Windows: hold **Shift** while you click **Restart**, then choose **Use a device**.
 3. Pick the USB stick.
-4. Choose **Orchard** or **Ubuntu**. Orchard starts by itself after eight seconds. Its dock hides until you move the mouse to the bottom of the screen.
+4. Choose **Orchard** or **Ubuntu**. Orchard starts by itself after eight seconds. Apps open full size, and the dock hides until you move the mouse to the bottom of the screen.
 
 To go back to Windows, shut down, take the stick out, and turn the PC on.
 
@@ -66,7 +67,10 @@ Double-click it in Finder, or choose **Install or Run an App** from the tree men
 | --- | --- |
 | `.exe`, `.msi` | Runs through [Wine](https://www.winehq.org), 32-bit and 64-bit |
 | `.AppImage`, `.sh`, `.run` | Runs as it is |
+| `.jar` | Runs with Java, which it offers to install the first time |
 | `.deb` | Installs for this session |
+
+**The password is `sandbox`**, on both systems. You'll only be asked for it when something wants full control, like installing a `.deb`.
 
 Wine isn't Windows. Most ordinary programs work. Drivers, Microsoft Store apps, games with anti-cheat, and apps built on Microsoft's WebView2 (Orchard for Windows is one) often don't, so check those on Windows.
 
@@ -74,9 +78,21 @@ Wine isn't Windows. Most ordinary programs work. Drivers, Microsoft Store apps, 
 
 **Memory is your disk.** A session can use most of the PC's memory for apps and files. 8 GB is comfortable. 4 GB is the least worth trying.
 
+## How far the protection goes
+
+An app you open in Orchard by double-clicking can use the screen, sound, internet and your files, but it can't read Firefox's sign-ins or saved passwords, start other programs behind your back, or become administrator.
+
+There are limits to that, so for anything you truly don't trust, don't sign in to anything in the same session:
+
+- Apps can see each other's windows and what you type, and can press keys for you. That's how this kind of desktop works.
+- A `.deb` installs with full control, and from then on it runs like any other app.
+- Ubuntu's side has Ubuntu's own protections and doesn't add the limits above. The drive lock, firewall and password work the same.
+- The drive lock stops ordinary writes from any program. It isn't built to hold off malware made to attack the system from the inside. If a file might be that, unplug the PC's own drives first, or don't run it.
+- Updates released after you built the ISO aren't in it. Build it again every month or two. The kernel stays at the version Canonical signed for this release.
+
 ## Build the ISO
 
-It's about 4 GB, too big to keep in a repository, so you build it. You need Ubuntu 24.04 or newer, [Rust](https://rustup.rs) and about 25 GB of free disk. WSL on Windows works.
+It's about 5 GB, too big to keep in a repository, so you build it. You need Ubuntu 24.04 or newer, [Rust](https://rustup.rs) and about 25 GB of free disk. WSL on Windows works.
 
 ```bash
 git clone https://github.com/s-rakim/disposable-os
@@ -90,7 +106,7 @@ cd disposable-os
 sudo --preserve-env=PATH python3 live/build.py
 ```
 
-It downloads Canonical's ISO, checks it, adds Orchard, and writes `dist/orchard-live.iso`. To try the result in a virtual PC before using a stick:
+It downloads Canonical's ISO, checks it, adds updates and Orchard, and writes `dist/orchard-live.iso`. To try the result in a virtual PC before using a stick:
 
 ```bash
 python3 live/try.py orchard

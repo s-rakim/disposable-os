@@ -9,10 +9,10 @@ libwebkit2gtk-4.1-0 xdg-desktop-portal-gtk
 pulseaudio-utils pavucontrol blueman rfkill curl
 
 # Apps Ubuntu's desktop doesn't come with
-mpv xfce4-screenshooter
+firefox mpv mpv-mpris xfce4-screenshooter
 
 # Running and testing other people's apps
-winehq-stable winetricks libfuse2t64 git 7zip unzip cabextract strace lsof
+winehq-stable winetricks bubblewrap xdg-dbus-proxy libfuse2t64 git 7zip unzip cabextract strace lsof
 
 # Room for bigger apps when the session lives in memory
 systemd-zram-generator

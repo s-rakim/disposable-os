@@ -3,7 +3,7 @@
 # Orchard itself. Ends when Orchard is asked to quit, and systemd starts it anew.
 export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_DESKTOP=orchard DESKTOP_SESSION=orchard
 export XDG_DATA_DIRS=/usr/local/share:/usr/share:/var/lib/snapd/desktop PATH=$PATH:/snap/bin
-export GTK_CSD=0 NO_AT_BRIDGE=1 MOZ_USE_XINPUT2=1 QT_QPA_PLATFORMTHEME=gtk3
+export GTK_CSD=0 MOZ_USE_XINPUT2=1 QT_QPA_PLATFORMTHEME=gtk3
 [ -r /etc/default/locale ] && . /etc/default/locale && export LANG
 xdg-user-dirs-update
 

@@ -4,7 +4,7 @@ use super::{apps, com, hwnd, lights, raw, taskbar};
 use crate::{emit, shared};
 use serde::Serialize;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::*};
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::*;
@@ -33,6 +33,8 @@ static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static KNOWN: RefCell<HashMap<isize, (u32, String, String)>> = RefCell::default();
+    /// Every window met so far, for as long as it exists. `None` before the first look.
+    static MET: RefCell<Option<HashSet<isize>>> = RefCell::default();
 }
 
 pub fn front() -> HWND {
@@ -155,7 +157,9 @@ fn scan() {
         note_front(active);
     }
     let front = FRONT.load(SeqCst);
-    let mut list: Vec<Win> = dock_windows()
+    let open = dock_windows();
+    fill_new(&open);
+    let mut list: Vec<Win> = open
         .into_iter()
         .map(|h| {
             let (app, name) = identify(h);
@@ -178,6 +182,34 @@ fn scan() {
         *current = list.clone();
         drop(current);
         emit("windows", list);
+    }
+}
+
+/// Opens apps at full size. Only a window's first appearance counts, so shrinking
+/// one, or coming back to its desktop, leaves it as it was.
+fn fill_new(open: &[HWND]) {
+    let on = shared().settings.lock().unwrap().full_size;
+    MET.with_borrow_mut(|met| {
+        // Windows that were here before us keep the size they have.
+        let Some(met) = met else {
+            *met = Some(open.iter().map(|h| raw(*h)).collect());
+            return;
+        };
+        met.retain(|h| unsafe { IsWindow(Some(hwnd(*h))) }.as_bool());
+        for h in open {
+            if met.insert(raw(*h)) && on && can_fill(*h) {
+                let _ = unsafe { ShowWindowAsync(*h, SW_MAXIMIZE) };
+            }
+        }
+    });
+}
+
+/// Whether a window is an app's main one, and not a dialog or a fixed little tool.
+fn can_fill(h: HWND) -> bool {
+    unsafe {
+        let style = WINDOW_STYLE(GetWindowLongPtrW(h, GWL_STYLE) as u32);
+        let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+        style.contains(WS_MAXIMIZEBOX | WS_THICKFRAME) && !owned && !IsZoomed(h).as_bool() && !IsIconic(h).as_bool()
     }
 }
 

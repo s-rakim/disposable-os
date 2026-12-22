@@ -21,7 +21,7 @@ function makeHub() {
     dark: q.has("dark"),
     settings: {
       appearance: q.has("dark") ? "dark" : "light", accent: q.get("accent") ? `#${q.get("accent")}` : "#0A84FF", iconStyle: q.get("icons") || "default", iconTint: null, glass: 0.35,
-      colorWindows: true, hideTaskbar: true, launchAtLogin: q.has("home"), startupScreen: true, hideDesktopIcons: false, trafficLights: true, spotlightKey: true, volumeKeys: true, macShortcuts: false, corners: ["none", "none", "none", "none"], wallpaper: q.get("wall") || "ribbon", welcomed: true,
+      colorWindows: true, hideTaskbar: true, launchAtLogin: q.has("home"), startupScreen: true, fullSize: true, hideDesktopIcons: false, trafficLights: true, spotlightKey: true, volumeKeys: true, macShortcuts: false, corners: ["none", "none", "none", "none"], wallpaper: q.get("wall") || "ribbon", welcomed: true,
       dock: { pinned: ["Microsoft.Windows.Explorer", "orchard:launchpad", "browser", "microsoft.windowslive.mail", "songs", "Microsoft.Windows.Photos_x!App", "chatter", "microsoft.windowslive.calendar", "Microsoft.WindowsNotepad_x!App", "editor", "Microsoft.WindowsTerminal_x!App", "Microsoft.WindowsStore_x!App", "orchard:settings"], size: 54, magnify: true, magnified: 84, autohide: false, bounce: true, indicators: true },
       menubar: { background: false, clock24: false, seconds: false, date: true, batteryPercent: true, extras: ["c:\\apps\\chatter.exe"] },
       island: { enabled: true, style: q.get("island") || "notch", media: true, levels: true, battery: true },

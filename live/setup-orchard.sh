@@ -3,17 +3,13 @@
 set -eu
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 HOME=/root
 
-# Ubuntu expects to find an install disc. There isn't one here.
-grep -rl 'file:/*cdrom' /etc/apt | xargs -r rm
 apt-get update -qq
-# Where a package brings its own copy of a setting made here, ours stays.
-apt-get install -y -qq --no-install-recommends -o Dpkg::Options::=--force-confold $(sed 's/#.*//' /tmp/packages.txt)
+# Where a package brings its own copy of a setting made here, ours stays. Mozilla's
+# Firefox has a lower number than the stand-in Ubuntu ships, hence the downgrade.
+apt-get install -y -qq --no-install-recommends --allow-downgrades -o Dpkg::Options::=--force-confold $(sed 's/#.*//' /tmp/packages.txt)
 
-# One person, no password, and sudo when it's needed.
-useradd -m -u 1000 -s /bin/bash -G sudo,audio,video,input,plugdev,netdev,render,bluetooth,adm orchard
-passwd -d orchard > /dev/null
-echo "orchard ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/orchard
-chmod 440 /etc/sudoers.d/orchard
+# One person. The password is set at start-up, by boot/initrd/after.
+useradd -m -u 1000 -s /bin/bash -G sudo,audio,video,plugdev,netdev,render,bluetooth orchard
 
 echo "LANG=en_US.UTF-8" > /etc/default/locale
 [ -e /usr/lib/locale/en_US.utf8 ] || locale-gen en_US.UTF-8 > /dev/null
@@ -23,11 +19,9 @@ printf '0.0 0 0.0\n0\nLOCAL\n' > /etc/adjtime
 
 # Orchard takes the place of Ubuntu's login screen and desktop.
 systemctl -q enable orchard-desktop orchard-clock
-systemctl -q mask gdm3.service gdm.service getty@tty1.service plymouth-quit.service snapd.recovery-chooser-trigger.service
+systemctl -q mask cups-browsed.service gdm3.service gdm.service getty@tty1.service plymouth-quit.service snapd.recovery-chooser-trigger.service
 # Indexing files isn't worth it when they're gone by tomorrow.
 systemctl -q --global mask localsearch-3.service thunar.service
-# Ubuntu's usage reports would only describe a PC that's about to vanish.
-systemctl -q --global mask ubuntu-insights-collect.service ubuntu-insights-collect.timer ubuntu-insights-upload.service ubuntu-insights-upload.timer
 systemctl -q mask update-notifier-download.service update-notifier-download.timer update-notifier-motd.timer apt-news.service motd-news.timer
 # Jobs for an installed PC that only slow a live one down.
 for job in kdump-tools apport sssd openvpn sysstat ua-reboot-cmds ubuntu-advantage grub2-common grub-initrd-fallback \
@@ -52,11 +46,19 @@ for file in /usr/share/applications/*.desktop; do
 		org.gnome.Nautilus.*|org.gnome.Ptyxis.*|org.gnome.TextEditor.*|org.gnome.Calculator.*|org.gnome.Loupe.*|org.gnome.Papers.desktop) continue ;;
 		org.gnome.clocks.*|org.gnome.Characters.*|org.gnome.DiskUtility.*|org.gnome.Logs.*|org.gnome.baobab.*|org.gnome.font-viewer.*) continue ;;
 		net.nokyan.Resources.*|mpv.*|xfce4-screenshooter.*|orchard-open.*|blueman-manager.*|nm-connection-editor.*) continue ;;
-		org.pulseaudio.pavucontrol.*|xfce-display-settings.*|xfce-mouse-settings.*) continue ;;
+		firefox.desktop|org.pulseaudio.pavucontrol.*|xfce-display-settings.*|xfce-mouse-settings.*) continue ;;
 	esac
 	grep -qi '^NoDisplay=true' "$file" && continue
 	printf '[Desktop Entry]\nType=Application\nName=%s\nExec=true\nNoDisplay=true\n' "$name" > "/usr/local/share/applications/$name"
 done
+
+# Firefox comes straight from Mozilla, newer than the one Ubuntu froze into its
+# image, so that one steps aside.
+printf '[Desktop Entry]\nType=Application\nName=Firefox\nExec=true\nNoDisplay=true\n' > /usr/local/share/applications/firefox_firefox.desktop
+mkdir -p /etc/firefox/policies
+cat > /etc/firefox/policies/policies.json <<'JSON'
+{ "policies": { "OverrideFirstRunPage": "", "OverridePostUpdatePage": "", "DontCheckDefaultBrowser": true, "DisableTelemetry": true, "DisableFirefoxStudies": true, "UserMessaging": { "SkipOnboarding": true, "WhatsNew": false }, "OfferToSaveLogins": false } }
+JSON
 
 # Which app opens what.
 {
@@ -64,7 +66,7 @@ done
 	grep '^MimeType=' /usr/share/applications/orchard-open.desktop | cut -d= -f2 | tr ';' '\n' | grep . | sed 's/$/=orchard-open.desktop/'
 	echo "inode/directory=org.gnome.Nautilus.desktop"
 	echo "application/pdf=org.gnome.Papers.desktop"
-	for t in text/html x-scheme-handler/http x-scheme-handler/https; do echo "$t=firefox_firefox.desktop"; done
+	for t in text/html x-scheme-handler/http x-scheme-handler/https; do echo "$t=firefox.desktop"; done
 	for t in text/plain application/json text/x-log; do echo "$t=org.gnome.TextEditor.desktop"; done
 	for t in png jpeg gif webp bmp svg+xml; do echo "image/$t=org.gnome.Loupe.desktop"; done
 	for t in video/mp4 video/x-matroska video/webm audio/mpeg audio/flac audio/ogg audio/x-wav; do echo "$t=mpv.desktop"; done
@@ -84,6 +86,9 @@ wineboot -i
 wine regedit /S 'Z:\usr\share\orchard\wine.reg'
 wineserver -w
 mkdir -p Applications Downloads Desktop Documents
+# orchard-open hides these from the apps it runs, so they have to be there.
+mkdir -m 700 -p .mozilla .config/mozilla .cache/mozilla .ssh .gnupg .local/share/keyrings
+mkdir -p .local/share/applications/wine
 WINE
 test -e /home/orchard/.wine/drive_c/windows/syswow64/ntdll.dll
 

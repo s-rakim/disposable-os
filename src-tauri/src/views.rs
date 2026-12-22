@@ -55,7 +55,10 @@ fn handle(label: &str) -> Option<isize> {
 }
 
 /// Lets the smoke test look inside the pages. Not compiled into real builds.
-fn inspectable<'a>(b: WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle>) -> WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle> {
+/// What every window of ours has in common: it only ever shows our own pages, even
+/// if someone drops a link on it.
+fn guarded<'a>(b: WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle>) -> WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle> {
+    let b = b.on_navigation(|to| to.scheme() == "tauri" || matches!(to.host_str(), Some("tauri.localhost" | "localhost")));
     #[cfg(debug_assertions)]
     if let Ok(port) = std::env::var("ORCHARD_INSPECT_PORT") {
         return b.additional_browser_args(&format!("--remote-debugging-port={port}"));
@@ -70,7 +73,7 @@ pub fn create() -> tauri::Result<()> {
             continue;
         }
         let bar = BARS.contains(&label);
-        let w = inspectable(WebviewWindowBuilder::new(app(), label, WebviewUrl::App(format!("{label}.html").into())))
+        let w = guarded(WebviewWindowBuilder::new(app(), label, WebviewUrl::App(format!("{label}.html").into())))
             .title("Orchard")
             .decorations(false)
             .transparent(true)
@@ -109,12 +112,10 @@ pub fn layout() {
     if let Some(h) = handle("menubar") {
         taskbar::reserve(h, true, &s, px(MENUBAR));
     }
+    // The dock floats over apps and never claims room of its own, so windows reach
+    // the bottom of the screen. This lets go of any an earlier version had.
     if let Some(h) = handle("dock") {
-        if settings.dock.autohide {
-            taskbar::release(h);
-        } else {
-            taskbar::reserve(h, false, &s, px(settings.dock.size as f64 + 26.0));
-        }
+        taskbar::release(h);
     }
     crate::emit("screen", json!({ "w": s.w as f64 / scale, "h": s.h as f64 / scale }));
 }
@@ -270,6 +271,9 @@ pub fn show_popover(x: f64, y: f64, w: f64, h: f64) {
 }
 
 pub fn show(label: &str) {
+    if label == "spotlight" {
+        crate::files::refresh();
+    }
     if let Some(w) = window(label) {
         let _ = w.show();
         if let Some(h) = handle(label) {
@@ -320,6 +324,11 @@ pub fn open_settings(pane: &str) {
         let _ = w.set_focus();
         return;
     }
+    // Asked twice in a row, a second window would be built over the first.
+    static BUILDING: AtomicBool = AtomicBool::new(false);
+    if BUILDING.swap(true, SeqCst) {
+        return;
+    }
     let pane = pane.to_string();
     // Building a window from a command would deadlock the event loop on Windows.
     std::thread::spawn(move || {
@@ -330,7 +339,7 @@ pub fn open_settings(pane: &str) {
         let (free_w, free_h) = (s.w as f64 / s.scale, s.h as f64 / s.scale - MENUBAR - below);
         let (w, h) = (860f64.min(free_w - 40.0), 640f64.min(free_h - 32.0));
         let url = WebviewUrl::App(format!("settings.html#{pane}").into());
-        let built = inspectable(WebviewWindowBuilder::new(app(), "settings", url))
+        let built = guarded(WebviewWindowBuilder::new(app(), "settings", url))
             .title("System Settings")
             .decorations(false)
             .transparent(true)
@@ -339,7 +348,10 @@ pub fn open_settings(pane: &str) {
             .min_inner_size(w.min(720.0), h.min(480.0))
             .position(s.x as f64 / s.scale + (free_w - w) / 2.0, s.y as f64 / s.scale + MENUBAR + (free_h - h) / 2.0)
             .build();
+        BUILDING.store(false, SeqCst);
         if let Ok(w) = built {
+            #[cfg(target_os = "linux")]
+            os::log_page(&w);
             let _ = w.set_focus();
         }
     });

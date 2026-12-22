@@ -11,10 +11,13 @@ let anchor = null;
 let panel = null;
 let live = null; // redraws the open panel when state changes
 let asked = 0;
+let held = null; // the menu item the button went down on
 
 const close = () => call("view_close", { view: "popover" });
-const run = (fn) => () => {
-  close();
+// Closing hands the keyboard back to the app behind, so that has to finish first
+// or it would undo a Hide.
+const run = (fn) => async () => {
+  await close();
   fn();
 };
 const keys = (chord) => () => call("menu_do", { action: chord });
@@ -151,13 +154,23 @@ function dockMenu(id) {
 /** An app's own menu, sent over by the app. */
 const trayRow = (id) => (r) => r.line ? "-" : [`${"\u2003".repeat(r.depth)}${r.label}`, () => call("tray_pick", { id, row: r.id }), null, { off: r.off, tick: r.tick ?? undefined }];
 
+let last = null;
+/** False for the pointer event a browser makes up when a menu appears under a
+ *  pointer that's standing still. The arrow keys would start from there. */
+function moved(e) {
+  const at = `${e.screenX} ${e.screenY}`;
+  const real = last !== null && last !== at;
+  last = at;
+  return real;
+}
+
 function menuPanel(rows) {
   const ticks = rows.some((r) => r[3]?.tick !== undefined);
   return glassy("div", { class: "panel glass menu", role: "menu" }, rows.map((row) => {
     if (row === "-") return h("hr");
     const [label, act, hint, { off, tick } = {}] = row;
     const el = h("button", { role: "menuitem", disabled: Boolean(off), onclick: act }, ticks && h("i", { style: { width: "15px", display: "flex" } }, tick && symbol("check")), h("span", null, label), hint && h("kbd", null, hint));
-    el.addEventListener("pointerenter", () => el.focus());
+    for (const kind of ["pointerenter", "pointermove"]) el.addEventListener(kind, (e) => moved(e) && el.focus());
     el.addEventListener("pointerleave", () => el.blur());
     return el;
   }));
@@ -518,7 +531,7 @@ function place() {
 on("popover", (next) => {
   ({ kind, anchor } = next);
   asked = performance.now();
-  live = null;
+  live = last = held = null;
   const rows = anchor.rows ? anchor.rows.map(trayRow(kind.slice(5))) : kind.startsWith("dock:") ? dockMenu(kind.slice(5)) : MENUS[kind]?.();
   mount(rows ? menuPanel(rows) : PANELS[kind](), !rows);
 });
@@ -542,10 +555,17 @@ addEventListener("keydown", (e) => {
 });
 // Clicking the see-through margin counts as clicking away. Press and drag from
 // the menu bar works too: letting go over an item picks it.
-addEventListener("pointerdown", (e) => !e.target.closest(".panel") && close());
+const rowAt = (e) => e.target.closest?.(".menu button:not(:disabled)");
+addEventListener("pointerdown", (e) => {
+  held = rowAt(e);
+  if (!e.target.closest(".panel")) close();
+});
 addEventListener("pointerup", (e) => {
-  const row = e.target.closest?.(".menu button:not(:disabled)");
-  if (row && performance.now() - asked > 300 && !row.matches(":active")) row.click();
+  const row = rowAt(e);
+  // Pressed and let go on the same item is an ordinary click, which the item
+  // hears about by itself.
+  if (row && row !== held && performance.now() - asked > 300) row.click();
+  held = null;
 });
 
 watch(["settings", "dark", "system", "media", "audio"], () => live?.());

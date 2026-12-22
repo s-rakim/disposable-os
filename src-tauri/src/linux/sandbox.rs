@@ -50,7 +50,7 @@ pub fn now() -> Sandbox {
 pub fn set(what: &str, value: &str) -> Result<(), String> {
     match what {
         "zone" => {
-            run("sudo", &["-n", "/usr/lib/orchard/clock", "set", value])?;
+            run("pkexec", &["/usr/lib/orchard/clock", "set", value])?;
             // Web pages only read the time zone as they start, so start again.
             // The session brings us straight back and leaves other apps alone.
             crate::app().exit(75);

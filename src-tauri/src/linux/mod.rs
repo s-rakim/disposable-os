@@ -98,9 +98,20 @@ pub fn system_bus() -> Result<&'static zbus::blocking::Connection, Fault> {
     Ok(BUS.get_or_init(|| bus))
 }
 
+/// Puts anything that goes wrong in a window's page in the system log.
+pub fn log_page(w: &tauri::WebviewWindow) {
+    let _ = w.with_webview(|v| {
+        use webkit2gtk::{SettingsExt, WebViewExt};
+        if let Some(s) = WebViewExt::settings(&v.inner()) {
+            s.set_enable_write_console_messages_to_stdout(true);
+        }
+    });
+}
+
 /// Tells the window manager our windows are parts of the desktop, which keeps
 /// them on top, undecorated and out of Alt Tab. Main thread only.
 pub fn adopt(w: &tauri::WebviewWindow) -> Option<isize> {
+    log_page(w);
     let win = w.gtk_window().ok()?;
     win.set_type_hint(gtk::gdk::WindowTypeHint::Dock);
     win.stick();

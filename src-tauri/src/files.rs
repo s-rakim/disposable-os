@@ -3,7 +3,8 @@
 use orchard_core::search::score;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::thread::{park_timeout, Thread};
 use std::time::Duration;
 
 #[derive(Clone, Serialize)]
@@ -37,15 +38,27 @@ fn walk(dir: &Path, depth: u8, out: &mut Vec<Hit>) {
     }
 }
 
+static WALKER: OnceLock<Thread> = OnceLock::new();
+
+/// Looks again now. Called as Spotlight opens, so a file saved a moment ago is
+/// there to be found.
+pub fn refresh() {
+    if let Some(t) = WALKER.get() {
+        t.unpark();
+    }
+}
+
 pub fn start(roots: Vec<PathBuf>) {
-    std::thread::spawn(move || loop {
+    let walker = std::thread::spawn(move || loop {
         let mut found = vec![];
         for r in &roots {
             walk(r, 6, &mut found);
         }
         *INDEX.lock().unwrap() = found;
-        std::thread::sleep(Duration::from_secs(300));
+        std::thread::sleep(Duration::from_secs(3));
+        park_timeout(Duration::from_secs(300));
     });
+    let _ = WALKER.set(walker.thread().clone());
 }
 
 pub fn search(query: &str, max: usize) -> Vec<Hit> {

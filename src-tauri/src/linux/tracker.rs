@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use std::time::Duration;
 use x11rb::connection::Connection;
+use x11rb::properties::WmSizeHints;
 use x11rb::protocol::xproto::*;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -85,16 +86,32 @@ pub fn dock_windows(l: &Link) -> Vec<Window> {
     all
 }
 
+/// Whether a window is an app's main one, and not a question or a fixed little tool.
+fn can_fill(l: &Link, w: Window) -> bool {
+    let kind = l.numbers(w, l.a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM);
+    let belongs = l.numbers(w, AtomEnum::WM_TRANSIENT_FOR.into(), AtomEnum::WINDOW).first().is_some_and(|o| *o != 0);
+    let hints = WmSizeHints::get_normal_hints(&l.c, w).ok().and_then(|h| h.reply().ok()).flatten();
+    let fixed = hints.is_some_and(|h| h.min_size.is_some() && h.min_size == h.max_size);
+    (kind.is_empty() || kind.contains(&l.a._NET_WM_WINDOW_TYPE_NORMAL)) && !belongs && !fixed
+}
+
 fn scan(l: &Link, known: &mut HashMap<Window, (String, String)>, watch: impl Fn(Window)) {
     let active = l.active();
-    if active == 0 || is_desktop(l, active) {
-        FRONT.store(0, SeqCst);
-    } else if !is_ours(l, active) {
+    let open = dock_windows(l);
+    // A Save window or a question belongs to the app that's behind it, so that app
+    // stays in front as far as the menu bar is concerned.
+    if open.contains(&active) {
         FRONT.store(active, SeqCst);
+    } else if active == 0 || is_desktop(l, active) || !open.contains(&front()) {
+        FRONT.store(0, SeqCst);
     }
     let front = front();
-    let open = dock_windows(l);
     known.retain(|w, _| open.contains(w));
+    // Windows that were here before us keep the size they have.
+    static BEGUN: AtomicBool = AtomicBool::new(false);
+    if BEGUN.swap(true, SeqCst) && shared().settings.lock().unwrap().full_size {
+        open.iter().filter(|w| !known.contains_key(w) && can_fill(l, **w)).for_each(|w| zoom(l, *w, 1));
+    }
     let list: Vec<Win> = open
         .into_iter()
         .map(|w| {

@@ -166,6 +166,8 @@ const PANES = {
         toggle("Bounce apps while they open", null, "dock.bounce"),
         toggle("Show dots under open apps", null, "dock.indicators")),
       hint("Drag icons to rearrange them. Drag one up and off the dock to remove it."),
+      heading("App windows"),
+      group(toggle("Open apps at full size", "New windows fill the screen, right down to the bottom edge. The dock slides over them when you reach for it", "fullSize")),
     ],
   },
   menubar: {

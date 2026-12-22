@@ -149,6 +149,8 @@ pub struct Settings {
     pub hide_taskbar: bool,
     pub launch_at_login: bool,
     pub startup_screen: bool,
+    /// New app windows fill the screen as they open.
+    pub full_size: bool,
     pub hide_desktop_icons: bool,
     pub traffic_lights: bool,
     pub spotlight_key: bool,
@@ -184,6 +186,7 @@ impl Default for Settings {
             hide_taskbar: true,
             launch_at_login: false,
             startup_screen: true,
+            full_size: true,
             hide_desktop_icons: false,
             traffic_lights: true,
             spotlight_key: true,
@@ -225,6 +228,16 @@ impl Settings {
         self.glass = if self.glass.is_finite() { self.glass.clamp(0.0, 1.0) } else { 0.35 };
         if crate::color::Rgb::parse(&self.accent).is_none() {
             self.accent = "#0A84FF".into();
+        }
+        // These end up in the markup icons are drawn with, so nothing but a color
+        // or a picture gets through.
+        let color = |c: &mut Option<String>| *c = c.take().filter(|c| crate::color::Rgb::parse(c).is_some());
+        color(&mut self.icon_tint);
+        for look in self.apps.values_mut() {
+            color(&mut look.plate);
+            color(&mut look.glyph);
+            look.image = look.image.take().filter(|i| i.starts_with("data:image/"));
+            look.symbol = look.symbol.take().filter(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
         }
         self.apps.retain(|_, look| *look != AppLook::default());
         self.weather.places.retain(Place::is_real);
@@ -271,6 +284,17 @@ fn merge(target: &mut Value, patch: &Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_colors_and_pictures_reach_the_icons() {
+        let bad = "\"><img src=x onerror=alert(1)>";
+        let s = Settings::default().patched(&json!({"iconTint": bad, "apps": {"a": {"plate": bad, "glyph": "#12345678", "image": "https://example.com/x.png", "symbol": bad}, "b": {"plate": "#ff0000", "image": "data:image/png;base64,AA==", "symbol": "globe"}}})).unwrap();
+        assert_eq!(s.icon_tint, None);
+        assert!(!s.apps.contains_key("a"));
+        let b = &s.apps["b"];
+        assert_eq!((b.plate.as_deref(), b.symbol.as_deref()), (Some("#ff0000"), Some("globe")));
+        assert!(b.image.is_some());
+    }
 
     #[test]
     fn patches_only_what_changed() {
