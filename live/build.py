@@ -267,7 +267,10 @@ def boot_extras(initrd, to):
     final = "/scripts/casper-bottom/99casperboot"
     if final not in order["bottom"]:
         sys.exit("Ubuntu's boot scripts have changed. Check boot_extras().")
-    (sandbox / "scripts/casper-bottom/ORDER").write_text(order["bottom"].replace(final, call.format("bottom", "98sandbox") + final))
+    # And without the one that starts using swap space on any disk it finds: that's
+    # writing to it, and what's in memory could end up there.
+    bottom = "".join(line for line in order["bottom"].splitlines(True) if "/13swap" not in line)
+    (sandbox / "scripts/casper-bottom/ORDER").write_text(bottom.replace(final, call.format("bottom", "98sandbox") + final))
     art.splash(look)
     boot_extra(sandbox, to / "sandbox.img")
     boot_extra(look, to / "orchard.img")

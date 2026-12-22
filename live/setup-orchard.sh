@@ -81,14 +81,16 @@ chown -R orchard:orchard /home/orchard
 su orchard <<'WINE'
 cd
 unset DISPLAY
-export WINEDEBUG=-all WINEDLLOVERRIDES=winemenubuilder.exe=d
+# Tested apps have a home folder of their own. See orchard-open.
+tested=$HOME/.local/share/tested-apps
+mkdir -p Applications Downloads Desktop Documents .local/share/applications "$tested/.local/share/applications/wine" "$tested/.config"
+cp /etc/skel/.bashrc /etc/skel/.profile "$tested/"
+export WINEDEBUG=-all WINEDLLOVERRIDES=winemenubuilder.exe=d WINEPREFIX="$tested/.wine"
 wineboot -i
 wine regedit /S 'Z:\usr\share\orchard\wine.reg'
 wineserver -w
-mkdir -p Applications Downloads Desktop Documents
-# orchard-open hides these from the apps it runs, so they have to be there.
-mkdir -m 700 -p .mozilla .config/mozilla .cache/mozilla .ssh .gnupg .local/share/keyrings
-mkdir -p .local/share/applications/wine
+# For typing "wine" or "winetricks" in Terminal.
+ln -s .local/share/tested-apps/.wine .wine
 WINE
 test -e /home/orchard/.wine/drive_c/windows/syswow64/ntdll.dll
 

@@ -5,7 +5,7 @@ A USB stick that turns any PC into a clean test machine. Start from it, pick **O
 ![Orchard running from the stick](docs/live.jpg)
 
 - **Two systems, one stick.** Orchard is a Mac-style desktop. Ubuntu is Canonical's own. Both stand on the same Ubuntu 26.04 base, so the second one takes up next to no room.
-- **It cleans up after itself.** Each session runs in memory and disappears at shutdown. Nothing is written to the stick, so it never fills up.
+- **It cleans up after itself.** Each session runs in memory and disappears at shutdown. The stick itself is locked while it runs, so it never fills up and nothing can hide there for next time.
 - **Your PC is safe.** Its own drives are locked while either system runs. You can open files on them, but not change them, and that goes for administrators too.
 - **It starts up to date.** Building the ISO pulls in every Ubuntu update released so far, and a firewall is always on.
 
@@ -80,7 +80,7 @@ Wine isn't Windows. Most ordinary programs work. Drivers, Microsoft Store apps, 
 
 ## How far the protection goes
 
-An app you open in Orchard by double-clicking can use the screen, sound, internet and your files, but it can't read Firefox's sign-ins or saved passwords, start other programs behind your back, or become administrator.
+An app you open in Orchard by double-clicking gets a home folder of its own. It can use the screen, sound, internet, and folders like Downloads and Documents, but it can't see your settings, Firefox's sign-ins or other drives, start other programs behind your back, or become administrator.
 
 There are limits to that, so for anything you truly don't trust, don't sign in to anything in the same session:
 
