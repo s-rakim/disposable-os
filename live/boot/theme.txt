@@ -18,13 +18,13 @@ terminal-height: "80%"
 	left = 50%-260
 	top = 46%
 	width = 520
-	height = 330
+	height = 360
 	item_font = "Inter Regular 18"
 	item_color = "#d8d8de"
 	selected_item_color = "#ffffff"
-	item_height = 44
+	item_height = 36
 	item_padding = 18
-	item_spacing = 4
+	item_spacing = 26
 	selected_item_pixmap_style = "select_*.png"
 	scrollbar = false
 }
