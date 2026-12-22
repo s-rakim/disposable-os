@@ -18,7 +18,10 @@ UtmpIdentifier=tty1
 UtmpMode=user
 Environment=XDG_SESSION_TYPE=x11 XDG_SESSION_CLASS=user XDG_SEAT=seat0 XDG_VTNR=1
 ExecStartPre=-+/usr/bin/plymouth quit --retain-splash
-ExecStart=/usr/bin/startx /usr/lib/orchard/session -- vt1 -keeptty -nolisten tcp -background none
+# Signing in at the PC itself comes with a spare privilege, for setting alarms. The
+# sandbox that Ubuntu opens pictures in won't start for anyone who holds one, and
+# without pictures there's no desktop. So hand it back first.
+ExecStart=/usr/bin/setpriv --inh-caps=-all --ambient-caps=-all /usr/bin/startx /usr/lib/orchard/session -- vt1 -keeptty -nolisten tcp -background none
 Restart=always
 RestartSec=1
 

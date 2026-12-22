@@ -25,7 +25,7 @@ printf '0.0 0 0.0\n0\nLOCAL\n' > /etc/adjtime
 systemctl -q enable orchard-desktop orchard-clock
 systemctl -q mask gdm3.service gdm.service getty@tty1.service plymouth-quit.service snapd.recovery-chooser-trigger.service
 # Indexing files isn't worth it when they're gone by tomorrow.
-systemctl -q --global mask localsearch-3.service
+systemctl -q --global mask localsearch-3.service thunar.service
 # Ubuntu's usage reports would only describe a PC that's about to vanish.
 systemctl -q --global mask ubuntu-insights-collect.service ubuntu-insights-collect.timer ubuntu-insights-upload.service ubuntu-insights-upload.timer
 systemctl -q mask update-notifier-download.service update-notifier-download.timer update-notifier-motd.timer apt-news.service motd-news.timer
