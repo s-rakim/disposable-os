@@ -1,0 +1,4 @@
+// One person uses this system and it has no password, so nothing asks for one.
+polkit.addRule(function (action, subject) {
+  if (subject.user == "orchard" && subject.local && subject.active) return polkit.Result.YES;
+});

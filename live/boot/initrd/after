@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs once the system is put together, just before it starts.
+[ "$1" = prereqs ] && exit 0
+
+# Keep locking drives that show up late.
+mkdir -p /root/usr/lib/sandbox /root/etc/udev/rules.d
+cp /usr/lib/sandbox/guard-disk /root/usr/lib/sandbox/
+cp /etc/udev/rules.d/90-sandbox-disks.rules /root/etc/udev/rules.d/
+
+# Never set the PC's hardware clock. Windows keeps local time there, and would
+# come back hours out.
+[ -f /root/etc/chrony/chrony.conf ] && sed -i 's/^rtcsync/#&/' /root/etc/chrony/chrony.conf
+
+# The session lives in memory. Half of it is a tight fit for big apps.
+mount -t tmpfs -o remount,size=80% tmpfs /cow
+exit 0

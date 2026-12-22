@@ -1,0 +1,8 @@
+#!/bin/sh
+# Runs before Ubuntu's boot scripts look at any drive, and locks the PC's own.
+[ "$1" = prereqs ] && exit 0
+udevadm settle --timeout=8
+for d in /sys/class/block/*; do
+	/usr/lib/sandbox/guard-disk "${d##*/}"
+done
+exit 0

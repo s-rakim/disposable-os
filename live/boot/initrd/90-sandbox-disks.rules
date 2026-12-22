@@ -1,0 +1,5 @@
+# Drives that turn up after start-up get locked too. See guard-disk.
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL!="loop*|ram*|zram*|sr*|dm-*", RUN+="/usr/lib/sandbox/guard-disk %k"
+# The stick and the layers on it are the system itself, not drives to browse.
+SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="ORCHARD", ENV{UDISKS_IGNORE}="1"
+SUBSYSTEM=="block", KERNEL=="loop*", ATTR{loop/backing_file}=="*/casper/*", ENV{UDISKS_IGNORE}="1"

@@ -1,0 +1,123 @@
+#!/usr/bin/python3 -I
+"""Opens an app file whatever kind it is: Windows programs, AppImages, Debian
+packages, scripts. With no file, asks for one."""
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+WINDOWS_PATH = re.compile(r"^[A-Za-z]:\\")
+
+
+def zenity(*args):
+    return subprocess.run(["zenity", *args], capture_output=True, text=True)
+
+
+def complain(text):
+    zenity("--error", "--title=Orchard", f"--text={text}", "--no-markup")
+    sys.exit(1)
+
+
+def ask(text, yes):
+    return zenity("--question", "--title=Orchard", f"--text={text}", "--no-markup", f"--ok-label={yes}", "--cancel-label=Cancel").returncode == 0
+
+
+def notify(title, text=""):
+    subprocess.run(["notify-send", "-a", "Orchard", title, text])
+
+
+def choose():
+    r = zenity("--file-selection", "--title=Choose an app", "--file-filter=Apps | *.exe *.EXE *.msi *.MSI *.bat *.lnk *.AppImage *.appimage *.deb *.sh *.run *.jar", "--file-filter=All files | *")
+    return r.stdout.strip() or None
+
+
+def start(args, **options):
+    """Runs a program, and says so if it falls over straight away."""
+    log = HOME / ".cache/orchard-last-app.log"
+    log.parent.mkdir(exist_ok=True)
+    with log.open("wb") as out:
+        child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True, **options)
+    try:
+        code = child.wait(8)
+    except subprocess.TimeoutExpired:
+        return
+    if code:
+        tail = "\n".join(log.read_text(errors="replace").strip().splitlines()[-8:])
+        complain(f"{Path(args[-1]).name or args[0]} stopped with an error ({code}).\n\n{tail}\n\nThe full log is in .cache/orchard-last-app.log")
+
+
+def wine(args, folder=None):
+    env = {**os.environ, "WINEDEBUG": os.environ.get("WINEDEBUG", "-all,err+all")}
+    start(["wine", *args], env=env, cwd=folder or HOME)
+
+
+def install_package(file):
+    if not ask(f"Install {file.name}?", "Install"):
+        return
+    script = 'apt-get update -qq; exec apt-get install -y --allow-downgrades "$1"'
+    bar = subprocess.Popen(["zenity", "--progress", "--pulsate", "--auto-close", "--no-cancel", "--title=Orchard", f"--text=Installing {file.name}…"], stdin=subprocess.PIPE)
+    done = subprocess.run(["sudo", "-n", "env", "DEBIAN_FRONTEND=noninteractive", "sh", "-c", script, "sh", str(file)], capture_output=True, text=True)
+    bar.stdin.close()
+    if done.returncode:
+        tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-8:])
+        complain(f"Couldn’t install {file.name}.\n\n{tail}")
+    notify("Installed", f"{file.name} is ready. Look for it in Launchpad.")
+
+
+def runnable(file):
+    """Files on a Windows drive can't be marked as programs, so run a copy."""
+    try:
+        file.chmod(file.stat().st_mode | 0o111)
+    except OSError:
+        pass
+    if os.access(file, os.X_OK):
+        return file
+    copy = HOME / "Applications" / file.name
+    copy.parent.mkdir(exist_ok=True)
+    shutil.copyfile(file, copy)
+    copy.chmod(0o755)
+    return copy
+
+
+def in_terminal(args, folder):
+    then_wait = '"$@"; printf "\\nFinished. Press Enter to close this window."; read _'
+    subprocess.Popen(["ptyxis", "--standalone", "-d", str(folder), "--", "sh", "-c", then_wait, "sh", *args], start_new_session=True)
+
+
+def open_app(what):
+    if WINDOWS_PATH.match(what):
+        return wine([what])
+    file = Path(what).resolve()
+    if not file.is_file():
+        complain(f"{what} isn’t there any more.")
+    folder, kind = file.parent, file.suffix.lower()
+    if kind == ".exe":
+        return wine([str(file)], folder)
+    if kind == ".msi":
+        return wine(["msiexec", "/i", str(file)], folder)
+    if kind in (".bat", ".cmd", ".lnk"):
+        return wine(["start", "/wait", "/unix", str(file)], folder)
+    if kind == ".deb":
+        return install_package(file)
+    if kind == ".jar":
+        if not shutil.which("java"):
+            complain("This app needs Java. Open Terminal and run:\n\nsudo apt install default-jre")
+        return start(["java", "-jar", str(file)], cwd=folder)
+    with file.open("rb") as f:
+        head = f.read(4)
+    if kind in (".sh", ".run") or head[:2] == b"#!":
+        if ask(f"Run {file.name} in Terminal?", "Run"):
+            in_terminal([str(runnable(file))], folder)
+        return None
+    if kind == ".appimage" or head == b"\x7fELF":
+        return start([str(runnable(file))], cwd=folder)
+    return subprocess.run(["gio", "open", str(file)])
+
+
+if __name__ == "__main__":
+    targets = sys.argv[1:] or [choose()]
+    for target in filter(None, targets):
+        open_app(target)

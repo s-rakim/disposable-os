@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Makes Orchard Live: one ISO that starts a PC into Orchard or into Ubuntu.
+
+    sudo python3 live/build.py            everything, from scratch
+    sudo python3 live/build.py --again    skip installing build tools
+
+Canonical's Ubuntu desktop is the base for both. On top of it go two thin layers,
+Orchard's and Ubuntu's, and Canonical's own kernel and signed boot files start
+either one. Sessions live in memory, so nothing is ever saved to the stick.
+
+Needs Ubuntu 24.04 or newer (or Debian 13), about 25 GB of disk, and an internet
+connection. The result is dist/orchard-live.iso.
+"""
+import argparse
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+from pathlib import Path
+
+import art
+
+LIVE = Path(__file__).resolve().parent
+ROOT = LIVE.parent
+WORK = Path(os.environ.get("ORCHARD_WORK", "/var/tmp/orchard-build"))
+OUT = ROOT / "dist"
+LABEL = "ORCHARD"  # the boot menu and guard-disk look for this
+# Pinned, so the same source always makes the same system.
+UBUNTU = "https://releases.ubuntu.com/26.04/ubuntu-26.04.1-desktop-amd64.iso"
+UBUNTU_SHA256 = "601e30fbf5d97759367c632e2c33630665039b7e2158fd068403da3ccf1bda1f"
+WINE = "https://dl.winehq.org"
+ADDONS = {
+    "mono": "wine-mono/10.4.1/wine-mono-10.4.1-x86.tar.xz",
+    "gecko64": "wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.tar.xz",
+    "gecko32": "wine-gecko/2.47.4/wine-gecko-2.47.4-x86.tar.xz",
+}
+TOOLS = """squashfs-tools xorriso cpio zstd grub-common python3-pil fontconfig
+    build-essential pkg-config curl libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev""".split()
+
+
+def run(*args, **options):
+    print("+", " ".join(map(str, args))[:160], flush=True)
+    return subprocess.run([str(a) for a in args], check=True, **options)
+
+
+def download(url, to, sha256=None):
+    if not to.exists():
+        print("  fetching", url.rsplit("/", 1)[1], flush=True)
+        part = to.with_suffix(".part")
+        with urllib.request.urlopen(url) as r, part.open("wb") as f:
+            shutil.copyfileobj(r, f, 1 << 20)
+        if sha256 and digest(part) != sha256:
+            part.unlink()
+            sys.exit(f"{to.name} arrived damaged. Run this again.")
+        part.rename(to)
+    return to
+
+
+def digest(file):
+    h = hashlib.sha256()
+    with file.open("rb") as f:
+        while block := f.read(1 << 22):
+            h.update(block)
+    return h.hexdigest()
+
+
+def program():
+    """Orchard itself, built for this system."""
+    env = {**os.environ, "CARGO_TARGET_DIR": str(WORK / "target")}
+    run("cargo", "build", "--release", "-p", "orchard", "--features", "tauri/custom-protocol", cwd=ROOT, env=env)
+    return WORK / "target/release/orchard"
+
+
+def ubuntu():
+    """The parts of Canonical's ISO we use: boot files, kernel and base layer."""
+    iso, to = download(UBUNTU, WORK / UBUNTU.rsplit("/", 1)[1], UBUNTU_SHA256), WORK / "ubuntu"
+    if not (to / "done").exists():
+        shutil.rmtree(to, ignore_errors=True)
+        parts = ["/boot", "/EFI", "/.disk", "/casper/vmlinuz", "/casper/initrd", "/casper/minimal.squashfs"]
+        run("xorriso", "-osirrox", "on", "-indev", iso, *(a for p in parts for a in ("-extract", p, f"{to}{p}")), stderr=subprocess.DEVNULL)
+        run("chmod", "-R", "u+w", to)
+        (to / "done").touch()
+    return iso, to
+
+
+class Layer:
+    """A thin layer over Ubuntu's base. Inside `with`, it looks like a whole
+    system; whatever changes there is what ends up in the layer."""
+
+    def __init__(self, base, name):
+        self.base, self.lower = base, WORK / "lower"
+        at = WORK / f"layer-{name}"
+        shutil.rmtree(at, ignore_errors=True)
+        self.changes, self.spare, self.root = at / "changes", at / "spare", at / "root"
+        for d in (self.lower, self.changes, self.spare, self.root):
+            d.mkdir(parents=True, exist_ok=True)
+        self.mounts = []
+
+    def mount(self, *args):
+        run("mount", *args)
+        self.mounts.append(args[-1])
+
+    def __enter__(self):
+        if not os.path.ismount(self.lower):
+            self.mount("-o", "loop,ro", self.base, self.lower)
+        self.mount("-t", "overlay", "overlay", "-o", f"lowerdir={self.lower},upperdir={self.changes},workdir={self.spare}", self.root)
+        for kind, at in (("proc", "proc"), ("sysfs", "sys"), ("devtmpfs", "dev"), ("devpts", "dev/pts"), ("tmpfs", "run"), ("tmpfs", "tmp")):
+            self.mount("-t", kind, kind, self.root / at)
+        # Name lookups go through a file in /run, which is empty in here.
+        (self.root / "run/systemd/resolve").mkdir(parents=True)
+        shutil.copy("/etc/resolv.conf", self.root / "run/systemd/resolve/stub-resolv.conf")
+        # Keeps packages from starting services in here.
+        policy = self.root / "usr/sbin/policy-rc.d"
+        policy.write_text("#!/bin/sh\nexit 101\n")
+        policy.chmod(0o755)
+        return self
+
+    def __exit__(self, *_):
+        (self.root / "usr/sbin/policy-rc.d").unlink(missing_ok=True)
+        for m in reversed(self.mounts):
+            subprocess.run(["umount", "-l", str(m)])
+
+    def run(self, *args):
+        env = {k: v for k, v in os.environ.items() if k.lower() in ("https_proxy", "http_proxy", "no_proxy")}
+        env["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+        run("chroot", self.root, *args, env=env)
+
+    def script(self, name):
+        shutil.copy(LIVE / name, self.root / "tmp" / name)
+        self.run(f"/tmp/{name}")
+
+    def pack(self, to):
+        to.unlink(missing_ok=True)
+        # The policy file came and went, which leaves a mark. So do empty mounts.
+        leftovers = ["usr/sbin/policy-rc.d", "tmp", "run", "proc", "sys", "dev"]
+        run("mksquashfs", self.changes, to, "-comp", "zstd", "-Xcompression-level", os.environ.get("ORCHARD_LEVEL", "19"),
+            "-b", "1M", "-noappend", "-quiet", "-no-progress", "-e", *leftovers)
+
+
+def orchard_layer(base, binary, to):
+    layer = Layer(base, "orchard")
+    with layer:
+        root = layer.root
+        run("cp", "-r", "--no-preserve=ownership", f"{LIVE}/root/.", root)
+        art.frames(root)
+        art.splash(root)
+        shutil.copy2(binary, root / "usr/bin/orchard")
+        shutil.copy(LIVE / "packages.txt", root / "tmp")
+        for kind, path in ADDONS.items():
+            file = download(f"{WINE}/wine/{path}", WORK / Path(path).name)
+            place = root / "opt/wine-stable/share/wine" / kind.rstrip("0123456789")
+            place.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(file) as t:
+                t.extractall(place, filter="tar")
+        shutil.copy(download(f"{WINE}/wine-builds/winehq.key", WORK / "winehq.asc"), root / "etc/apt/keyrings/winehq.asc")
+        (root / "etc/apt/sources.list.d/winehq.sources").write_text(
+            f"Types: deb\nURIs: {WINE}/wine-builds/ubuntu\nSuites: resolute\nComponents: main\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/winehq.asc\n")
+        # Behind a company proxy, downloads in here need its certificate too.
+        borrowed = root / "etc/apt/apt.conf.d/99build-ca"
+        if ca := os.environ.get("SSL_CERT_FILE"):
+            shutil.copy(ca, root / "etc/build-ca.crt")
+            borrowed.write_text('Acquire::https::CAInfo "/etc/build-ca.crt";\n')
+        layer.script("setup-orchard.sh")
+        for f in (borrowed, root / "etc/build-ca.crt"):
+            f.unlink(missing_ok=True)
+    layer.pack(to)
+
+
+def ubuntu_layer(base, to):
+    layer = Layer(base, "ubuntu")
+    with layer:
+        layer.script("setup-ubuntu.sh")
+    layer.pack(to)
+
+
+def boot_order(initrd):
+    """Reads which scripts Ubuntu's boot image runs, and in what order. The image
+    is a few plain archives, then a compressed one that holds the scripts."""
+    data, at = initrd.read_bytes(), 0
+    while data[at:at + 6] == b"070701":
+        while True:
+            size, name = int(data[at + 54:at + 62], 16), int(data[at + 94:at + 102], 16)
+            last = data[at + 110:at + 110 + name - 1] == b"TRAILER!!!"
+            at = (at + 110 + name + 3) & ~3
+            at = (at + size + 3) & ~3
+            if last:
+                break
+        while data[at:at + 1] == b"\0":
+            at += 1
+    to = WORK / "initrd"
+    shutil.rmtree(to, ignore_errors=True)
+    to.mkdir()
+    plain = subprocess.run(["zstd", "-dcq"], input=data[at:], capture_output=True).stdout
+    subprocess.run(["cpio", "-idm", "--quiet", "scripts/casper-*/ORDER"], input=plain, cwd=to, check=True)
+    return {when: (to / f"scripts/casper-{when}/ORDER").read_text() for when in ("premount", "bottom")}
+
+
+def boot_extra(folder, to):
+    """Packs a folder so it can be loaded on top of Ubuntu's boot image."""
+    names = "\n".join(sorted(str(p.relative_to(folder)) for p in folder.rglob("*")))
+    with to.open("wb") as f:
+        run("cpio", "-o", "-H", "newc", "--quiet", "-R", "0:0", input=names.encode(), cwd=folder, stdout=f)
+
+
+def boot_extras(initrd, to):
+    sandbox, look = WORK / "extra-sandbox", WORK / "extra-orchard"
+    for d in (sandbox, look):
+        shutil.rmtree(d, ignore_errors=True)
+    order = boot_order(initrd)
+    call = "/scripts/casper-{}/{} \"$@\"\n[ -e /conf/param.conf ] && . /conf/param.conf\n"
+    for path, src in (("usr/lib/sandbox/guard-disk", "guard-disk"), ("etc/udev/rules.d/90-sandbox-disks.rules", "90-sandbox-disks.rules"),
+                      ("scripts/casper-premount/00sandbox", "before"), ("scripts/casper-bottom/98sandbox", "after")):
+        (sandbox / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(LIVE / "boot/initrd" / src, sandbox / path)
+    (sandbox / "scripts/casper-premount/ORDER").write_text(call.format("premount", "00sandbox") + order["premount"])
+    # Goes in just ahead of the step that wraps up.
+    final = "/scripts/casper-bottom/99casperboot"
+    if final not in order["bottom"]:
+        sys.exit("Ubuntu's boot scripts have changed. Check boot_extras().")
+    (sandbox / "scripts/casper-bottom/ORDER").write_text(order["bottom"].replace(final, call.format("bottom", "98sandbox") + final))
+    art.splash(look)
+    boot_extra(sandbox, to / "sandbox.img")
+    boot_extra(look, to / "orchard.img")
+
+
+def boot_menu(iso):
+    grub = iso / "boot/grub"
+    shutil.copy(LIVE / "boot/grub.cfg", grub)
+    (grub / "loopback.cfg").unlink(missing_ok=True)
+    art.menu(grub / "theme")
+    shutil.copy(LIVE / "boot/theme.txt", grub / "theme")
+    font = WORK / "Inter.ttf"
+    if not font.exists():
+        shutil.copy(next((WORK / "layer-orchard/changes/usr/share/fonts").rglob("Inter-Regular.*")), font)
+    for name, size in (("inter", 18), ("inter-small", 14)):
+        run("grub-mkfont", "-n", "Inter", "-s", size, "-r", "0x20-0x7e", "-o", grub / f"fonts/{name}.pf2", font)
+
+
+def image(binary, parts):
+    source, base = ubuntu()
+    iso = WORK / "iso"
+    layers = {"orchard": lambda to: orchard_layer(base / "casper/minimal.squashfs", binary(), to), "ubuntu": lambda to: ubuntu_layer(base / "casper/minimal.squashfs", to)}
+    if parts:
+        (iso / "casper").mkdir(parents=True, exist_ok=True)
+        for name in parts:
+            if name in layers:
+                layers[name](iso / f"casper/minimal.{name}.squashfs")
+    for d in ("boot", "EFI", ".disk"):
+        shutil.rmtree(iso / d, ignore_errors=True)
+        shutil.copytree(base / d, iso / d)
+    for f in ("vmlinuz", "initrd", "minimal.squashfs"):
+        (iso / "casper" / f).unlink(missing_ok=True)
+        os.link(base / "casper" / f, iso / "casper" / f)
+    boot_extras(base / "casper/initrd", iso / "boot")
+    boot_menu(iso)
+
+    # Canonical's own boot code and EFI partition, lifted from their ISO as it is.
+    told = subprocess.run(["xorriso", "-indev", source, "-report_el_torito", "as_mkisofs"], capture_output=True, text=True, check=True).stdout
+    boot = [w for line in told.splitlines() if not line.startswith(("-V", "--modification-date")) for w in line.replace("'", "").split()]
+    OUT.mkdir(exist_ok=True)
+    out = OUT / "orchard-live.iso"
+    out.unlink(missing_ok=True)
+    run("xorriso", "-as", "mkisofs", "-quiet", "-r", "-J", "-joliet-long", "-iso-level", "3", "-V", LABEL, *boot, "-o", out, iso)
+    sum256 = digest(out)
+    (OUT / "orchard-live.iso.sha256").write_text(f"{sum256}  orchard-live.iso\n")
+    print(f"\n{out}  {out.stat().st_size / 1e9:.2f} GB\nsha256 {sum256}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--again", action="store_true", help="skip installing build tools")
+    parser.add_argument("--only", choices=["orchard", "ubuntu", "boot"], help="redo just this part of the last build")
+    parser.add_argument("--program", type=Path, help="use this build of Orchard instead of compiling one")
+    args = parser.parse_args()
+    if os.geteuid():
+        sys.exit("Run this as root: it sets up a whole system.")
+    WORK.mkdir(parents=True, exist_ok=True)
+    if not args.again and not args.only:
+        run("apt-get", "update", "-qq")
+        run("apt-get", "install", "-y", "-qq", *TOOLS)
+    image(lambda: args.program or program(), [args.only] if args.only else ["orchard", "ubuntu"])
+
+
+if __name__ == "__main__":
+    main()
