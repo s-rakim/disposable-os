@@ -90,6 +90,17 @@ There are limits to that, so for anything you truly don't trust, don't sign in t
 - The drive lock stops ordinary writes from any program. It isn't built to hold off malware made to attack the system from the inside. If a file might be that, unplug the PC's own drives first, or don't run it.
 - Updates released after you built the ISO aren't in it. Build it again every month or two. The kernel stays at the version Canonical signed for this release.
 
+## Getting around Orchard
+
+| Keys | What they do |
+| --- | --- |
+| **Alt Space** | Spotlight |
+| **Super Space** | Launchpad |
+| **Super Tab** | Mission Control, with your three desktops along the top |
+| **Ctrl Alt ←** and **→** | Slide to the next desktop. Add **Shift** to bring the window along |
+
+The font, text size and animations are under **System Settings → Appearance**. Turn animations off if the PC feels slow.
+
 ## Build the ISO
 
 It's about 5 GB, too big to keep in a repository, so you build it. You need Ubuntu 24.04 or newer, [Rust](https://rustup.rs) and about 25 GB of free disk. WSL on Windows works.
